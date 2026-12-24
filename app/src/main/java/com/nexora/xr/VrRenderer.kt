@@ -16,7 +16,7 @@ import javax.microedition.khronos.opengles.GL10
 import kotlin.math.abs
 import kotlin.math.atan2
 
-class VrRenderer(private val head: HeadTracker) : GLSurfaceView.Renderer {
+class VrRenderer(private val head: HeadTracker, private val hands: HandTracker) : GLSurfaceView.Renderer {
     @Volatile var recenter = false
     private var centered = false
     private var yaw = 0f
@@ -57,7 +57,7 @@ class VrRenderer(private val head: HeadTracker) : GLSurfaceView.Renderer {
         val dot = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
         dot.eraseColor(Color.WHITE)
         white = texture(dot)
-        title = label("NEXORA XR 0.2")
+        title = label("NEXORA XR 0.3")
         buttons = intArrayOf(label("CUBOS"), label("COLOR"), label("CENTRAR"))
     }
 
@@ -123,6 +123,7 @@ class VrRenderer(private val head: HeadTracker) : GLSurfaceView.Renderer {
             val dot = model(0f, 0f, -2f)
             Matrix.scaleM(dot, 0, 0.025f, 0.025f, 1f)
             draw(multiply(projection, multiply(eye, dot)), white, 1f, 1f, 1f)
+            drawHands()
             GL.glEnable(GL.GL_DEPTH_TEST)
         }
     }
@@ -144,10 +145,64 @@ class VrRenderer(private val head: HeadTracker) : GLSurfaceView.Renderer {
         result.copyInto(view)
     }
 
+    private val points = Array(2) { FloatArray(42) }
+    private val visible = BooleanArray(2)
+    private var count = 0
+    private var pinch = false
+
+    private fun updateHands() {
+        val found = hands.hands
+        count = minOf(found.size, 2)
+        for (h in 0..1) {
+            if (h >= count) { visible[h] = false; continue }
+            for (i in 0..20) {
+                val x = (found[h][i * 2] - 0.5f) * 2.6f
+                val y = -(found[h][i * 2 + 1] - 0.5f) * 1.95f
+                val old = points[h]
+                val move = abs(x - old[i * 2]) + abs(y - old[i * 2 + 1])
+                val a = if (visible[h]) minOf(1f, 0.35f + move * 4f) else 1f
+                old[i * 2] += (x - old[i * 2]) * a
+                old[i * 2 + 1] += (y - old[i * 2 + 1]) * a
+            }
+            visible[h] = true
+        }
+    }
+
+    private fun distance(a: Int, b: Int): Float {
+        val p = points[0]
+        return kotlin.math.hypot(p[a * 2] - p[b * 2], p[a * 2 + 1] - p[b * 2 + 1])
+    }
+
+    private fun drawHands() {
+        for (h in 0 until count) for (i in 0..20) {
+            val m = model(points[h][i * 2], points[h][i * 2 + 1], -2f)
+            val size = if (i == 4 || i == 8) 0.07f else 0.04f
+            Matrix.scaleM(m, 0, size, size, 1f)
+            val green = h == 0 && pinch
+            draw(multiply(projection, multiply(eye, m)), white,
+                if (green) 0.2f else 1f, if (green) 1f else 0.8f, if (green) 0.3f else 0.6f)
+        }
+    }
+
     private fun updateGaze() {
-        val dx = -view[2]
-        val dy = -view[6]
-        val dz = -view[10]
+        updateHands()
+        var px = 0f
+        var py = 0f
+        var pz = -1f
+        var clicked = false
+        if (count > 0) {
+            px = (points[0][8] + points[0][16]) / 2f
+            py = (points[0][9] + points[0][17]) / 2f
+            pz = -2f
+            val ratio = distance(4, 8) / maxOf(distance(0, 9), 0.01f)
+            val before = pinch
+            pinch = if (pinch) ratio < 0.45f else ratio < 0.3f
+            clicked = pinch && !before
+        } else pinch = false
+
+        val dx = view[0] * px + view[1] * py + view[2] * pz
+        val dy = view[4] * px + view[5] * py + view[6] * pz
+        val dz = view[8] * px + view[9] * py + view[10] * pz
         var target = -1
         if (dz < 0f) {
             val x = dx * (-3f / dz)
@@ -156,7 +211,8 @@ class VrRenderer(private val head: HeadTracker) : GLSurfaceView.Renderer {
         }
         val now = SystemClock.elapsedRealtime()
         if (target != looking) { looking = target; since = now; done = false }
-        if (target >= 0 && !done && now - since > 1500) {
+        val dwell = count == 0 && !done && now - since > 1500
+        if (target >= 0 && (clicked || dwell)) {
             done = true
             when (target) {
                 0 -> showCubes = !showCubes
